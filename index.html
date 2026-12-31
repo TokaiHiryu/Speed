@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>走行メーター</title>
+<style>
+:root{--bg:#eef1f4;--fg:#101820;--sub:#5b6875;--line:#c5ced8;--hot:#d9480f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d141c;--fg:#eef4fa;--sub:#8fa0b2;--line:#2b3a4a;--hot:#ffa23a;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:center;padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 16px)}
+main{max-width:430px;margin:auto}
+#spd{font-size:min(34vw,150px);font-weight:800;line-height:1}
+small,dt{color:var(--sub);font-size:13px}
+#dir{font-size:32px;font-weight:700;margin:12px 0 0}
+svg{width:min(62vw,250px);display:block;margin:10px auto}
+dl{display:grid;grid-template-columns:1fr 1fr;margin:8px 0}
+dl div{border-top:1px solid var(--line);padding:8px}
+dd{margin:0;font-size:22px;font-weight:600}
+button{font:inherit;font-weight:700;padding:14px;margin:4px;border-radius:10px;border:2px solid var(--hot);background:none;color:var(--fg)}
+#msg{color:var(--hot);min-height:1.4em}
+</style></head><body><main>
+<div id="spd">--</div><small>km/h</small>
+<div id="dir">--</div><small id="src">開始を押してください</small>
+<svg viewBox="-110 -110 220 220" role="img" aria-label="加速度の向きと大きさ">
+<g fill="none" stroke="var(--line)" stroke-width="2"><circle r="100"/><circle r="50"/><path d="M-100 0H100M0-100V100"/></g>
+<g fill="var(--sub)" font-size="11"><text x="4" y="-86">加速</text><text x="4" y="94">減速</text><text x="4" y="-38">0.25G</text></g>
+<circle id="dot" r="11" fill="var(--hot)"/></svg>
+<button id="go">開始</button><button id="zero">ゼロ調整</button><button id="reset">記録リセット</button>
+<p id="msg"></p>
+<dl>
+<div><dt>加速度</dt><dd id="acc">--</dd></div><div><dt>速度の変化</dt><dd id="dv">--</dd></div>
+<div><dt>最高速度</dt><dd id="max">0 km/h</dd></div><div><dt>最大G</dt><dd id="maxg">0.00 G</dd></div>
+<div><dt>移動距離</dt><dd id="dist">0.00 km</dd></div><div><dt>高度</dt><dd id="alt">--</dd></div>
+<div><dt>GPS誤差</dt><dd id="err">--</dd></div><div><dt>傾き(前後 / 左右)</dt><dd id="tilt">--</dd></div>
+</dl><small id="pos"></small>
+</main><script>
+const $=id=>document.getElementById(id);
+const ios=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+let prev=null,max=0,maxg=0,dist=0,compass=null,course=null,speed=0,raw=[0,0],off=[0,0],f=[0,0],started=false;
+const msg=t=>$('msg').textContent=t;
+function showDir(){
+  const useGps=course!==null&&speed>1.5, h=useGps?course:compass;
+  if(h===null)return;
+  $('dir').textContent=['北','北東','東','南東','南','南西','西','北西'][Math.round(h/45)%8]+' '+Math.round(h)%360+'°';
+  $('src').textContent=useGps?'進行方向(GPS)':'スマホの向き(コンパス)';
+}
+function meters(a,b){
+  const r=Math.PI/180,x=(b.longitude-a.longitude)*r*Math.cos((a.latitude+b.latitude)/2*r),y=(b.latitude-a.latitude)*r;
+  return Math.hypot(x,y)*6371000;
+}
+function gps(p){
+  const c=p.coords,t=p.timestamp;
+  $('err').textContent='±'+Math.round(c.accuracy)+' m';
+  $('alt').textContent=c.altitude===null?'--':Math.round(c.altitude)+' m';
+  $('pos').textContent=c.latitude.toFixed(5)+', '+c.longitude.toFixed(5);
+  if(c.accuracy>50){msg('GPSの精度が低いです。空が見える場所へ');return}
+  msg('');
+  const dt=prev?(t-prev.t)/1000:0, d=prev?meters(prev.c,c):0;
+  if(prev&&dt<=0)return;
+  let v=c.speed;
+  if(v===null||v<0)v=dt&&d>c.accuracy/2?d/dt:0;
+  if(prev&&v>0.8)dist+=d;
+  if(prev&&dt<5){const a=(v-prev.v)/dt;$('dv').textContent=(a>0?'+':'')+a.toFixed(1)+' m/s²'}
+  speed=v;course=c.heading===null||isNaN(c.heading)?null:c.heading;
+  max=Math.max(max,v*3.6);
+  $('spd').textContent=Math.round(v*3.6);
+  $('max').textContent=Math.round(max)+' km/h';
+  $('dist').textContent=(dist/1000).toFixed(2)+' km';
+  prev={c,t,v};showDir();
+}
+function motion(e){
+  const a=e.acceleration,g=e.accelerationIncludingGravity;
+  if(!a||a.x===null||!g)return;
+  const s=ios?-1:1;
+  const flat=Math.abs(g.z-a.z)>Math.abs(g.y-a.y);
+  raw=[a.x*s,(flat?a.y:-a.z)*s];
+  f=f.map((v,i)=>v*0.85+(raw[i]-off[i])*0.15);
+  const m=Math.hypot(...f),G=m/9.81;
+  maxg=Math.max(maxg,G);
+  $('acc').textContent=m.toFixed(1)+' m/s²';
+  $('maxg').textContent=maxg.toFixed(2)+' G';
+  const k=Math.min(1,0.5/(G||1))*200;
+  $('dot').setAttribute('cx',f[0]/9.81*k);
+  $('dot').setAttribute('cy',-f[1]/9.81*k);
+}
+function orient(e){
+  if(e.beta!==null)$('tilt').textContent=Math.round(e.beta)+'° / '+Math.round(e.gamma)+'°';
+  let h=null;
+  if(typeof e.webkitCompassHeading==='number')h=e.webkitCompassHeading;
+  else if(e.absolute&&e.alpha!==null)h=360-e.alpha;
+  if(h!==null){compass=(h+(screen.orientation?screen.orientation.angle:0))%360;showDir()}
+}
+$('go').onclick=async()=>{
+  if(started)return;started=true;$('go').textContent='計測中';
+  const asks=[window.DeviceMotionEvent,window.DeviceOrientationEvent].filter(x=>x&&x.requestPermission).map(x=>x.requestPermission());
+  try{if((await Promise.all(asks)).includes('denied'))msg('モーションの許可がありません')}catch(e){msg('センサーを使えません')}
+  addEventListener('devicemotion',motion);
+  addEventListener('deviceorientationabsolute',orient);
+  addEventListener('deviceorientation',orient);
+  if(navigator.geolocation)navigator.geolocation.watchPosition(gps,e=>msg(e.code===1?'位置情報を許可してください':'GPSを取得できません'),{enableHighAccuracy:true,maximumAge:0});
+  else msg('この端末はGPSを使えません');
+  wake();
+};
+function wake(){navigator.wakeLock?.request('screen').catch(()=>{})}
+document.addEventListener('visibilitychange',()=>{if(started&&!document.hidden)wake()});
+$('zero').onclick=()=>{off=[...raw];f=[0,0]};
+$('reset').onclick=()=>{max=maxg=dist=0;$('max').textContent='0 km/h';$('maxg').textContent='0.00 G';$('dist').textContent='0.00 km'};
+</script></body></html>
